@@ -57,10 +57,8 @@ describe("grounding check", () => {
 describe("question rules", () => {
   const base = { text: "Which pigment absorbs sunlight?", options: ["A", "B", "C", "D"], correctIndex: 0 };
 
-  it("defaults the time limit to 10 s and allows 5-30 s in 5 s steps", () => {
-    expect(QuestionSchema.parse(base).timeLimitSec).toBe(10);
-    for (const s of [5, 15, 30]) expect(QuestionSchema.parse({ ...base, timeLimitSec: s }).timeLimitSec).toBe(s);
-    for (const s of [0, 7, 35]) expect(QuestionSchema.safeParse({ ...base, timeLimitSec: s }).success).toBe(false);
+  it("ignores any per-question time limit a client sends", () => {
+    expect(QuestionSchema.parse({ ...base, timeLimitSec: 30 })).not.toHaveProperty("timeLimitSec");
   });
 });
 

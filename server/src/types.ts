@@ -3,14 +3,12 @@ export interface Question {
   options: string[];
   correctIndex: number;
   explanation?: string;
-  /** Answer window for this question: 5-30 s in 5 s steps. Defaults to 10 s. */
-  timeLimitSec?: number;
   /** For questions drafted from uploaded material: the sentence that supports the answer. */
   source?: string;
 }
 
-export const TIME_LIMITS_SEC = [5, 10, 15, 20, 25, 30] as const;
-export const DEFAULT_TIME_LIMIT_SEC = 10;
+/** Every question gets the same answer window. */
+export const QUESTION_TIME_SEC = 10;
 
 /** What players see while a question is open: never includes the answer. */
 export interface PublicQuestion {

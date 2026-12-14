@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DEFAULT_TIME_LIMIT_SEC, TIME_LIMITS_SEC, type Question } from "../types.js";
+import type { Question } from "../types.js";
 import { isGrounded } from "./material.js";
 
 /** Shared by every AI provider: request shape, prompts, and the validation every question must pass. */
@@ -39,11 +39,6 @@ export const QuestionSchema = z
     options: z.array(z.string().trim().min(1).max(80)).length(4),
     correctIndex: z.number().int().min(0).max(3),
     explanation: z.string().trim().max(300).optional(),
-    timeLimitSec: z
-      .number()
-      .int()
-      .refine((v) => (TIME_LIMITS_SEC as readonly number[]).includes(v), "time limit must be 5-30 s in 5 s steps")
-      .default(DEFAULT_TIME_LIMIT_SEC),
     source: z.string().trim().max(500).optional(),
   })
   .refine((q) => new Set(q.options.map((o) => o.toLowerCase())).size === q.options.length, "options must be distinct");

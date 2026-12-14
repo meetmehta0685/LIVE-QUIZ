@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Timing } from "../config.js";
 import type { Repository } from "../persistence/Repository.js";
 import type { Store } from "../store/Store.js";
-import { DEFAULT_TIME_LIMIT_SEC, type LeaderEntry, type LiveState, type Player, type PublicQuestion, type Question, type QuizMeta, type RevealPayload, type SubmitResult } from "../types.js";
+import { QUESTION_TIME_SEC, type LeaderEntry, type LiveState, type Player, type PublicQuestion, type Question, type QuizMeta, type RevealPayload, type SubmitResult } from "../types.js";
 import { scoreAnswer } from "./scoring.js";
 
 export class QuizError extends Error {
@@ -113,7 +113,7 @@ export class QuizEngine {
 
     const now = this.now();
     const revealAt = now + this.timing.leadMs;
-    const windowMs = (meta.questions[next].timeLimitSec ?? DEFAULT_TIME_LIMIT_SEC) * 1000;
+    const windowMs = QUESTION_TIME_SEC * 1000;
     const to: LiveState = { status: "question", qIndex: next, revealAt, endsAt: revealAt + windowMs };
     // CAS: two concurrent "next" clicks (or two server instances) advance exactly once.
     if (!(await this.store.transition(quizId, state, to))) throw new QuizError("conflict", "State changed, try again");
