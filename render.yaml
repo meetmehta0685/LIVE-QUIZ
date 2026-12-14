@@ -1,0 +1,18 @@
+# Render Blueprint for the quiz server (Socket.IO needs a long-running process, so it can't run on Vercel).
+services:
+  - type: web
+    name: live-quiz-server
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start -w server
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODELS
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false

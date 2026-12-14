@@ -1,7 +1,8 @@
 import { io } from "socket.io-client";
+import { SERVER_URL } from "./api";
 
 /** One socket per tab. Socket.IO reconnects on its own with backoff; pages re-identify on "connect". */
-export const socket = io({ autoConnect: false, transports: ["websocket"] });
+export const socket = io(SERVER_URL || undefined, { autoConnect: false, transports: ["websocket"] });
 
 type AckResponse<T> = { ok: true; data: T } | { ok: false; error: string; message: string };
 
