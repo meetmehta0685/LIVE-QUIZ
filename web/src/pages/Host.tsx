@@ -1,0 +1,308 @@
+import { useCallback, useEffect, useState } from "react";
+import { navigate } from "../App";
+import { Button, Card, ConnectionBanner, LETTERS, Leaderboard, OPTION_STYLES, TimerBar } from "../components/ui";
+import { api } from "../lib/api";
+import { useConnected, useLocalStorage, useServerNow } from "../lib/hooks";
+import { call, socket, syncClock } from "../lib/socket";
+import type { LeaderEntry, LiveState, Question, RevealPayload } from "../lib/types";
+
+interface HostCreds { quizId: string; hostToken: string; code: string }
+
+export default function Host() {
+  const [creds, setCreds] = useLocalStorage<HostCreds | null>("quiz:host", null);
+  return creds ? <HostConsole creds={creds} onReset={() => setCreds(null)} /> : <QuizBuilder onCreated={setCreds} />;
+}
+
+// ---------------------------------------------------------------- builder
+
+const blank = (): Question => ({ text: "", options: ["", "", "", ""], correctIndex: 0, explanation: "" });
+
+function QuizBuilder({ onCreated }: { onCreated: (c: HostCreds) => void }) {
+  const [title, setTitle] = useState("Friday Night Quiz");
+  const [topic, setTopic] = useState("");
+  const [count, setCount] = useState(5);
+  const [difficulty, setDifficulty] = useState<"easy" | "medium" | "hard">("medium");
+  const [questions, setQuestions] = useState<Question[]>([]);
+  const [busy, setBusy] = useState<"gen" | "create" | null>(null);
+  const [note, setNote] = useState<{ kind: "ai" | "warn" | "error"; text: string } | null>(null);
+
+  async function generate() {
+    setBusy("gen");
+    setNote(null);
+    try {
+      const res = await api<{ questions: Question[]; source: "ai" | "bank"; warning?: string }>("/api/ai/questions", {
+        topic: topic.trim() || "general knowledge",
+        count,
+        difficulty,
+      });
+      setQuestions(res.questions.map((q) => ({ ...q, explanation: q.explanation ?? "" })));
+      if (res.source === "ai") {
+        setNote({ kind: res.warning ? "warn" : "ai", text: res.warning ?? `Drafted ${res.questions.length} questions with Claude. Review before you go live.` });
+      } else setNote({ kind: "warn", text: res.warning ?? "Loaded questions from the built-in bank." });
+    } catch (e) {
+      setNote({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function create() {
+    setBusy("create");
+    setNote(null);
+    try {
+      const clean = questions.map((q) => ({ ...q, explanation: q.explanation?.trim() || undefined }));
+      const res = await api<HostCreds & { quizId: string }>("/api/quizzes", { title, questions: clean });
+      onCreated({ quizId: res.quizId, hostToken: res.hostToken, code: res.code });
+    } catch (e) {
+      setNote({ kind: "error", text: (e as Error).message });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const update = (i: number, q: Partial<Question>) => setQuestions((qs) => qs.map((x, j) => (j === i ? { ...x, ...q } : x)));
+  const valid = questions.length > 0 && questions.every((q) => q.text.trim().length >= 5 && q.options.every((o) => o.trim()));
+
+  return (
+    <main className="mx-auto max-w-4xl space-y-6 px-5 py-10">
+      <div className="flex items-center justify-between">
+        <button onClick={() => navigate("/")} className="text-sm text-zinc-400 hover:text-white">← Home</button>
+        <span className="text-sm font-semibold uppercase tracking-widest text-brand-2">Host studio</span>
+      </div>
+
+      <Card className="space-y-4">
+        <label className="block">
+          <span className="text-sm text-zinc-400">Quiz title</span>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1 w-full rounded-xl border border-line bg-ink px-4 py-2.5 text-lg font-semibold outline-none focus:border-brand" />
+        </label>
+        <div className="rounded-xl border border-brand/30 bg-brand/5 p-4">
+          <div className="mb-3 flex items-center gap-2">
+            <span className="rounded-md bg-brand/20 px-2 py-0.5 text-xs font-bold uppercase tracking-wider text-brand">AI</span>
+            <span className="font-semibold">Draft questions from a topic</span>
+          </div>
+          <div className="flex flex-col gap-3 sm:flex-row">
+            <input
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && !busy && generate()}
+              placeholder="e.g. Indian cricket, 90s Bollywood, space exploration"
+              className="flex-1 rounded-xl border border-line bg-ink px-4 py-2.5 outline-none focus:border-brand"
+            />
+            <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="rounded-xl border border-line bg-ink px-3 py-2.5">
+              {[3, 5, 8, 10].map((n) => <option key={n} value={n}>{n} questions</option>)}
+            </select>
+            <select value={difficulty} onChange={(e) => setDifficulty(e.target.value as typeof difficulty)} className="rounded-xl border border-line bg-ink px-3 py-2.5">
+              <option value="easy">Easy</option>
+              <option value="medium">Medium</option>
+              <option value="hard">Hard</option>
+            </select>
+            <Button onClick={generate} disabled={busy !== null}>{busy === "gen" ? "Drafting…" : "Generate"}</Button>
+          </div>
+        </div>
+        {note && (
+          <p className={`rounded-lg px-3 py-2 text-sm ${note.kind === "ai" ? "bg-emerald-500/10 text-emerald-300" : note.kind === "warn" ? "bg-amber-500/10 text-amber-300" : "bg-rose-500/10 text-rose-300"}`}>
+            {note.text}
+          </p>
+        )}
+      </Card>
+
+      {questions.map((q, i) => (
+        <Card key={i} className="space-y-3 animate-pop">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-semibold text-zinc-400">Question {i + 1}</span>
+            <button onClick={() => setQuestions((qs) => qs.filter((_, j) => j !== i))} className="text-sm text-rose-400 hover:text-rose-300">Remove</button>
+          </div>
+          <input value={q.text} onChange={(e) => update(i, { text: e.target.value })} placeholder="Question" className="w-full rounded-xl border border-line bg-ink px-4 py-2.5 font-semibold outline-none focus:border-brand" />
+          <div className="grid gap-2 sm:grid-cols-2">
+            {q.options.map((o, j) => (
+              <label key={j} className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${q.correctIndex === j ? "border-emerald-500/60 bg-emerald-500/10" : "border-line bg-ink"}`}>
+                <input type="radio" name={`correct-${i}`} checked={q.correctIndex === j} onChange={() => update(i, { correctIndex: j })} className="accent-emerald-500" title="Mark as correct" />
+                <span className="w-4 font-bold text-zinc-500">{LETTERS[j]}</span>
+                <input value={o} onChange={(e) => update(i, { options: q.options.map((x, k) => (k === j ? e.target.value : x)) })} className="flex-1 bg-transparent outline-none" placeholder={`Option ${LETTERS[j]}`} />
+              </label>
+            ))}
+          </div>
+          <input value={q.explanation ?? ""} onChange={(e) => update(i, { explanation: e.target.value })} placeholder="Explanation shown after the reveal (optional)" className="w-full rounded-xl border border-line bg-ink px-4 py-2 text-sm text-zinc-300 outline-none focus:border-brand" />
+        </Card>
+      ))}
+
+      <div className="flex flex-wrap gap-3">
+        <Button variant="ghost" onClick={() => setQuestions((qs) => [...qs, blank()])}>+ Add question</Button>
+        <div className="flex-1" />
+        <Button onClick={create} disabled={!valid || busy !== null || !title.trim()}>
+          {busy === "create" ? "Creating…" : `Create quiz (${questions.length})`}
+        </Button>
+      </div>
+    </main>
+  );
+}
+
+// ---------------------------------------------------------------- live console
+
+interface HostView {
+  quiz: { id: string; title: string; code: string; total: number; questions: Question[] };
+  state: LiveState;
+  players: number;
+  answered: number;
+  reveal: RevealPayload | null;
+  leaderboard: LeaderEntry[];
+}
+
+function HostConsole({ creds, onReset }: { creds: HostCreds; onReset: () => void }) {
+  const [view, setView] = useState<HostView | null>(null);
+  const [online, setOnline] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const connected = useConnected();
+  const now = useServerNow(view?.state.status === "question");
+
+  const attach = useCallback(async () => {
+    try {
+      await syncClock();
+      setView(await call<HostView>("host:attach", { quizId: creds.quizId, hostToken: creds.hostToken }));
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [creds]);
+
+  useEffect(() => {
+    socket.on("connect", attach);
+    socket.on("question", (e: { state: LiveState }) => setView((v) => v && { ...v, state: e.state, reveal: null, answered: 0 }));
+    socket.on("reveal", (r: RevealPayload) => setView((v) => v && { ...v, state: { ...v.state, status: "reveal" }, reveal: r, leaderboard: r.leaderboard, answered: r.answered }));
+    socket.on("ended", (e: { leaderboard: LeaderEntry[] }) => setView((v) => v && { ...v, state: { ...v.state, status: "ended" }, leaderboard: e.leaderboard }));
+    socket.on("stats", (s: { players: number; answered: number; online: number }) => {
+      setOnline(s.online);
+      setView((v) => v && { ...v, players: s.players, answered: v.state.status === "question" ? s.answered : v.answered });
+    });
+    if (socket.connected) attach();
+    else socket.connect();
+    return () => {
+      socket.off("connect", attach);
+      socket.off("question").off("reveal").off("ended").off("stats");
+    };
+  }, [attach]);
+
+  async function act(event: "host:next" | "host:end") {
+    setBusy(true);
+    try {
+      await call(event);
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!view) {
+    return (
+      <main className="grid min-h-full place-items-center p-6 text-center">
+        <div className="space-y-4">
+          <p className="text-zinc-400">{error ?? "Connecting to your quiz…"}</p>
+          {error && <Button variant="ghost" onClick={onReset}>Start a new quiz</Button>}
+        </div>
+      </main>
+    );
+  }
+
+  const { state, quiz } = view;
+  const q = state.qIndex >= 0 ? quiz.questions[state.qIndex] : null;
+  const joinUrl = `${location.origin}/play?code=${quiz.code}`;
+  const counts = view.reveal?.counts ?? [];
+  const maxCount = Math.max(1, ...counts);
+
+  return (
+    <main className="mx-auto max-w-6xl space-y-6 px-5 py-8">
+      <ConnectionBanner connected={connected} message="Host connection lost. Reconnecting… the quiz keeps its state." />
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm text-zinc-400">{quiz.title}</p>
+          <p className="mt-1 text-sm text-zinc-500">
+            Join at <span className="text-zinc-300">{joinUrl.replace(/^https?:\/\//, "")}</span>
+          </p>
+        </div>
+        <div className="flex items-center gap-6">
+          <Stat label="Players" value={view.players} />
+          {online !== null && <Stat label="Online" value={online} />}
+          <div className="rounded-2xl border border-brand/40 bg-brand/10 px-5 py-2 text-center">
+            <div className="text-xs uppercase tracking-widest text-zinc-400">Code</div>
+            <div className="font-mono text-3xl font-black tracking-[0.25em]">{quiz.code}</div>
+          </div>
+        </div>
+      </header>
+
+      {error && <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-300">{error}</p>}
+
+      <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
+        <Card className="min-h-[420px] space-y-6">
+          {state.status === "lobby" && (
+            <div className="flex h-full flex-col items-center justify-center gap-6 py-16 text-center">
+              <h2 className="text-3xl font-bold">Waiting for players</h2>
+              <p className="text-zinc-400">{quiz.total} questions ready. Players can join with code <b className="font-mono">{quiz.code}</b>.</p>
+              <Button onClick={() => act("host:next")} disabled={busy} className="px-8 py-3 text-lg">Start quiz</Button>
+            </div>
+          )}
+
+          {(state.status === "question" || state.status === "reveal") && q && (
+            <>
+              <div className="flex items-center justify-between text-sm text-zinc-400">
+                <span>Question {state.qIndex + 1} / {quiz.total}</span>
+                <span>{view.answered} / {view.players} answered</span>
+              </div>
+              <h2 className="text-3xl font-bold leading-tight">{q.text}</h2>
+              {state.status === "question" && (now < state.revealAt
+                ? <p className="text-brand-2">Sending to players… revealing in {Math.ceil((state.revealAt - now) / 1000)}s</p>
+                : <TimerBar now={now} revealAt={state.revealAt} endsAt={state.endsAt} />)}
+              <div className="grid gap-3 sm:grid-cols-2">
+                {q.options.map((o, i) => {
+                  const isCorrect = i === q.correctIndex;
+                  const revealed = state.status === "reveal";
+                  return (
+                    <div key={i} className={`relative overflow-hidden rounded-xl border px-4 py-3 ${revealed ? (isCorrect ? "border-emerald-400 bg-emerald-500/15" : "border-line opacity-60") : "border-line bg-white/[0.03]"}`}>
+                      {revealed && <div className="absolute inset-y-0 left-0 bg-white/5" style={{ width: `${((counts[i] ?? 0) / maxCount) * 100}%` }} />}
+                      <div className="relative flex items-center gap-3">
+                        <span className={`grid h-7 w-7 place-items-center rounded-md text-sm font-bold ${OPTION_STYLES[i]}`}>{LETTERS[i]}</span>
+                        <span className="flex-1">{o}</span>
+                        {revealed && <span className="font-mono text-zinc-300">{counts[i] ?? 0}</span>}
+                        {!revealed && isCorrect && <span className="text-xs text-emerald-400/70" title="Only you can see this">✓ answer</span>}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {state.status === "reveal" && view.reveal?.explanation && <p className="text-zinc-400">{view.reveal.explanation}</p>}
+              {state.status === "reveal" && (
+                <div className="flex justify-end gap-3">
+                  <Button variant="danger" onClick={() => act("host:end")} disabled={busy}>End quiz</Button>
+                  <Button onClick={() => act("host:next")} disabled={busy} className="px-6">
+                    {view.reveal?.isLast || state.qIndex === quiz.total - 1 ? "Show final results" : "Next question →"}
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+
+          {state.status === "ended" && (
+            <div className="flex flex-col items-center gap-4 py-12 text-center">
+              <h2 className="text-4xl font-black">That's a wrap!</h2>
+              {view.leaderboard[0] && <p className="text-xl text-zinc-300">🏆 {view.leaderboard[0].name} wins with {view.leaderboard[0].score.toLocaleString()} points</p>}
+              <Button variant="ghost" onClick={onReset}>Host another quiz</Button>
+            </div>
+          )}
+        </Card>
+
+        <Leaderboard entries={view.leaderboard} title={state.status === "ended" ? "Final standings" : "Leaderboard"} />
+      </div>
+    </main>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="text-center">
+      <div className="text-2xl font-bold tabular-nums">{value.toLocaleString()}</div>
+      <div className="text-xs uppercase tracking-widest text-zinc-500">{label}</div>
+    </div>
+  );
+}
