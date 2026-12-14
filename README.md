@@ -1,6 +1,6 @@
 # Nine O'Clock Quiz: a live quiz game
 
-A live quiz show. The host types a topic, **AI drafts the questions using every free model on OpenRouter**, and the host reviews and edits them, then runs the show. Players join from their phones, everyone sees each question at the same moment, and they get 10 seconds to answer. Fast correct answers score more, and a live leaderboard updates after every question. A player whose connection drops picks up exactly where they left off.
+A live quiz show. The host types a topic, **AI drafts the questions using every free model on OpenRouter**, and the host reviews and edits them, then runs the show. Players join by **scanning a QR code** on the host screen. Everyone sees each question at the same moment, with an answer timer the host sets per question (**5–30 s**, default 10 s). Teachers can also **upload a chapter (PDF, DOCX, TXT) and get questions drawn only from that material**, each backed by a quoted sentence the server checks against the upload. Fast correct answers score more, and a live leaderboard updates after every question. A player whose connection drops picks up exactly where they left off.
 
 **Stack:** TypeScript end to end. React 19 + Vite + Tailwind on the client. Node + Express + Socket.IO on the server. **Redis** holds the live game state (atomic Lua scripts), **Postgres** holds the durable record (written behind the live path), and **OpenRouter's free models** do question authoring (optionally the Claude API as well).
 
@@ -24,7 +24,7 @@ Open **http://localhost:5173**. Use one tab as the host (**Host a quiz**). Open 
 * `npm run probe-models -w server` checks each free OpenRouter model once and reports which ones can produce valid quiz questions.
 
 ```bash
-npm test                             # 28 tests: the engine rules against BOTH the memory store and real Redis
+npm test                             # 38 tests: engine rules against BOTH the memory store and real Redis, plus AI grounding
 npm run loadtest -- 1000             # 1,000 real WebSocket players against the running server
 ```
 
@@ -37,9 +37,11 @@ npm run loadtest -- 1000             # 1,000 real WebSocket players against the 
 | **Everyone gets the question at the same moment** | The server pushes each question **1.5 s early** with `revealAt`, a server timestamp. Clients sync their clocks NTP-style (`time:sync`, keeping the lowest-latency of 5 samples) and reveal at `revealAt` on the server's clock. Slow phones receive the question before the reveal, and wrong phone clocks don't matter. |
 | **Nobody answers after time runs out** | Only the **server clock** counts. The answer's arrival time is checked against `endsAt + 300 ms grace` (for answers in flight at the buzzer) inside a Redis Lua script. Answers before `revealAt` are rejected as `early`. |
 | **Nobody answers twice** | `HSETNX answers:{q} playerId` sits in the **same atomic script** as the deadline check and the `ZINCRBY` scoring, so there is no window between "is this the first answer?" and "count it". The client can therefore retry safely on a weak network: a resend gets `duplicate`, never a second score. |
-| **Scores are counted fairly** | 500 points for a correct answer + up to 500 speed bonus, decaying linearly from `revealAt`, the same instant for everyone. Correctness is **never leaked early**: the answer ack says only "accepted", and the player's points aren't shown until the question closes. |
+| **Scores are counted fairly** | 500 points for a correct answer + up to 500 speed bonus, decaying linearly from `revealAt` (the same instant for everyone) over *that question's* answer window, so a 30 s question rewards speed as fairly as a 5 s one. Correctness is **never leaked early**: the answer ack says only "accepted", and the player's points aren't shown until the question closes. |
 | **Live leaderboard after each question** | A Redis sorted set (`ZINCRBY` on each answer, `ZREVRANGE` top 10 when a question closes). Each player is pushed their own score and rank. The host also sees live join and answer counts, throttled to 4 updates a second. |
 | **Players who drop out pick up where they left off** | When a player joins, they get an unguessable session token, kept in `localStorage`. On every socket (re)connect the client sends `player:resume` and gets a full snapshot from the server: score, rank, the open question, the remaining time and *their already-locked answer*. Reconnecting works on any server instance. |
+| **Per-question timer** | The host picks 5–30 s (in 5 s steps) per question, or sets all at once. The deadline is stored in Redis with the question, so the close timer, deadline checks and speed bonus all follow it. Values outside the allowed set are rejected by the API. |
+| **Joining** | The lobby shows a large QR code, and a small one stays in the corner for late joiners. When the host opens the app on `localhost`, the server returns this machine's LAN address (`/api/meta`), so phones on the same Wi-Fi can actually open the link. Set `PUBLIC_URL` when deployed. |
 | **Exactly-once state changes** | Question open → close and the host's "next" are **compare-and-set** transitions on `(status, qIndex)`. A double-clicked "Next", or a timer racing a recovery, advances or closes exactly once. |
 | **Server crash mid-question** | All state lives in Redis. If the instance that owned a close timer dies, the next reader (a host or player snapshot) notices the question is overdue and closes it (`closeIfOverdue`). |
 
@@ -56,7 +58,13 @@ npm run loadtest -- 1000             # 1,000 real WebSocket players against the 
 4. **Remove model bias.** LLMs tend to put the right answer in early positions, so options are shuffled server-side to make position carry no signal.
 5. **The host stays in control.** Drafts land in an editor: rewrite, re-mark the correct answer, delete, add. Nothing goes live unreviewed.
 6. **Never on the live path.** Generation happens before the show. LLM latency or an outage can never touch the 10-second window.
-7. **Fail soft.** Only when every model has failed does generation fall back to the built-in question bank, with a visible warning. The topic is passed as delimited data in the prompt, not as instructions.
+7. **Questions from the host's own material.** A teacher uploads a chapter (PDF, DOCX, TXT/Markdown up to 10 MB) or pastes text, with an optional focus ("only the section on aquifers").
+   * **Extraction:** `unpdf` for PDF, `mammoth` for DOCX. Scanned PDFs (no text layer) get a clear "paste the text instead" message.
+   * **Coverage:** material up to ~60k characters goes in whole. Longer material is sampled as evenly spaced sections, so questions cover the whole chapter, not just page 1.
+   * **Grounding:** the prompt allows only facts from the material, and each question must return `sourceQuote`, a sentence copied word-for-word from it. The server **checks that quote against the uploaded text** (normalised for case and punctuation; tolerant of PDF hyphenation and line breaks; at least 85% of its 4-word sequences must match). Questions whose evidence can't be found are dropped and counted in the warning. This catches invented facts that schema validation can't.
+   * **Review:** the host sees the source sentence under each draft question, and players see it after the reveal ("From the material: …"), which turns each question into a short lesson.
+   * **Privacy:** the UI warns that material goes to free third-party models, which may log it. Material briefs never fall back to generic trivia.
+8. **Fail soft.** Only when every model has failed does generation fall back to the built-in question bank, with a visible warning. The topic is passed as delimited data in the prompt, not as instructions.
 
 ---
 
@@ -133,6 +141,7 @@ Load test: 1000 players against http://localhost:4000
 * **Per-player result push** uses `fetchSockets()` plus one Redis read per player: fine at thousands, and the histogram approach (note 4) replaces it at 100k.
 * **The question text arrives 1.5 s before the reveal.** Early answers are rejected, but a modified client could read the question early. The fix is encryption with a key released at reveal (note 2).
 * **Ties** are broken by sorted-set member order. Adding cumulative answer time as a tie-breaker is a small change to the score encoding.
+* **Connection storms:** opening thousands of sockets in the same millisecond from one machine overflows the OS listen backlog (macOS default `somaxconn` = 128), so the load test joins in waves of 100. In production: raise `somaxconn`, spread gateways, and add jittered client reconnect backoff (Socket.IO's default is randomised).
 * **Possible extras:** an AI recap after the quiz ("hardest question", per-player highlights), image questions, and a QR code on the host screen.
 
 ## Project layout
@@ -148,6 +157,7 @@ server/
   test/engine.test.ts     rules suite, run against both stores
   scripts/loadtest.ts     N-player WebSocket load + reconnect test
   scripts/probe-models.ts check every free OpenRouter model
+  test/ai.test.ts         grounding check, timer rules, long-material sampling
 web/
   src/pages/              Home, Host (AI builder + live console), Play
   src/lib/socket.ts       socket client, clock sync

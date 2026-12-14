@@ -1,10 +1,10 @@
 import { config } from "../../config.js";
 import type { Question } from "../../types.js";
-import { type GenerateRequest, ModelOutput, OUTPUT_JSON_SCHEMA, SYSTEM_PROMPT, extractJson, userPrompt, validateQuestions } from "../quizSpec.js";
+import { type Brief, ModelOutput, OUTPUT_JSON_SCHEMA, type RawQuestion, briefCount, briefMessages, extractJson, validateQuestions, withCount } from "../quizSpec.js";
 
 const API = "https://openrouter.ai/api/v1";
 const CATALOG_TTL_MS = 10 * 60_000;
-const PER_MODEL_TIMEOUT_MS = 45_000;
+const PER_MODEL_TIMEOUT_MS = 60_000;
 const ROUTER_MODEL = "openrouter/free"; // OpenRouter's own free-model router, tried last
 
 interface CatalogModel {
@@ -73,7 +73,7 @@ export interface Attempt { model: string; ok: boolean; valid?: number; error?: s
  * is rate-limited, down, slow, or returns unusable output just moves us to the next one, and
  * partial results are kept and topped up by the next model.
  */
-export async function generateWithOpenRouter(req: GenerateRequest): Promise<{ questions: Question[]; models: string[]; attempts: Attempt[] }> {
+export async function generateWithOpenRouter(brief: Brief): Promise<{ questions: Question[]; models: string[]; attempts: Attempt[]; ungrounded: number }> {
   const all = await freeModels();
   const models = [...all.filter((m) => !isCooling(m.id)), ...all.filter((m) => isCooling(m.id))];
   if (models.length === 0) throw new Error("OpenRouter lists no free text models right now");
@@ -82,14 +82,18 @@ export async function generateWithOpenRouter(req: GenerateRequest): Promise<{ qu
   const seen = new Set<string>();
   const used: string[] = [];
   const attempts: Attempt[] = [];
+  let ungrounded = 0;
+  const target = briefCount(brief);
 
   for (const model of models) {
-    const need = req.count - collected.length;
+    const need = target - collected.length;
     if (need <= 0) break;
     const started = Date.now();
     try {
-      const raw = await callModel(model, { ...req, count: need });
-      const fresh = validateQuestions(raw).filter((q) => {
+      const raw = await callModel(model, withCount(brief, need));
+      const report = validateQuestions(raw, brief);
+      ungrounded += report.rejected.ungrounded;
+      const fresh = report.questions.filter((q) => {
         const key = q.text.toLowerCase();
         if (seen.has(key)) return false;
         seen.add(key);
@@ -107,18 +111,19 @@ export async function generateWithOpenRouter(req: GenerateRequest): Promise<{ qu
       console.warn(`[ai] ${model.id} failed: ${error}`);
     }
   }
-  return { questions: collected, models: used, attempts };
+  return { questions: collected, models: used, attempts, ungrounded };
 }
 
-export async function callModel(model: FreeModel, req: GenerateRequest): Promise<unknown[]> {
+export async function callModel(model: FreeModel, brief: Brief): Promise<RawQuestion[]> {
+  const { system, user } = briefMessages(brief);
   const body: Record<string, unknown> = {
     model: model.id,
     messages: [
-      { role: "system", content: `${SYSTEM_PROMPT}\nReply with only a JSON object of the form {"questions":[{"text":"…","options":["…","…","…","…"],"correctIndex":0,"explanation":"…"}]}.` },
-      { role: "user", content: userPrompt(req) },
+      { role: "system", content: `${system}\nReply with only a JSON object of the form {"questions":[{"text":"…","options":["…","…","…","…"],"correctIndex":0,"explanation":"…","sourceQuote":"…"}]}.` },
+      { role: "user", content: user },
     ],
-    max_tokens: 4000,
-    temperature: 0.7,
+    max_tokens: 6000,
+    temperature: brief.kind === "material" ? 0.3 : 0.7,
   };
   if (model.output === "json_schema") {
     body.response_format = { type: "json_schema", json_schema: { name: "quiz", strict: true, schema: OUTPUT_JSON_SCHEMA } };

@@ -13,8 +13,6 @@ export const config = {
   openRouterModels: (process.env.OPENROUTER_MODELS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   anthropicModel: process.env.ANTHROPIC_MODEL || "claude-opus-5-5",
   timing: {
-    /** Answer window every player sees. */
-    questionMs: 10_000,
     /** Question is pushed this long before it is revealed, so slow phones receive it in time. */
     leadMs: 1_500,
     /** Server-side tolerance for answers in flight at the deadline (network, not thinking time). */

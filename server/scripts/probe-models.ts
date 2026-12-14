@@ -12,8 +12,8 @@ const results = await Promise.all(
   models.map(async (m) => {
     const t = Date.now();
     try {
-      const raw = await callModel(m, { topic: "world geography", count: 2, difficulty: "easy" });
-      const valid = validateQuestions(raw).length;
+      const raw = await callModel(m, { kind: "topic", req: { topic: "world geography", count: 2, difficulty: "easy" } });
+      const valid = validateQuestions(raw).questions.length;
       return { model: m.id, mode: m.output, status: valid ? `OK  ${valid}/2 valid` : "no valid questions", ms: Date.now() - t };
     } catch (e) {
       return { model: m.id, mode: m.output, status: `FAIL ${(e as Error).message.slice(0, 70)}`, ms: Date.now() - t };

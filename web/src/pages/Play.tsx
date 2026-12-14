@@ -249,6 +249,7 @@ function RevealResult({ reveal, myAnswer }: { reveal: RevealPayload; myAnswer: P
       <p className="text-2xl font-black">{!myAnswer ? "No answer" : correct ? "Correct!" : "Not quite"}</p>
       {myAnswer?.points != null && myAnswer.points > 0 && <p className="mt-1 text-lg text-emerald-300">+{myAnswer.points} points</p>}
       {reveal.explanation && <p className="mt-2 text-sm text-zinc-400">{reveal.explanation}</p>}
+      {reveal.source && <p className="mt-2 text-xs italic text-zinc-500">From the material: “{reveal.source}”</p>}
     </Card>
   );
 }

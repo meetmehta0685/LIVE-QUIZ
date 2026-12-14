@@ -1,10 +1,11 @@
+import { QRCodeSVG } from "qrcode.react";
 import { useCallback, useEffect, useState } from "react";
 import { navigate } from "../App";
 import { Button, Card, ConnectionBanner, LETTERS, Leaderboard, OPTION_STYLES, TimerBar } from "../components/ui";
-import { api } from "../lib/api";
+import { api, upload } from "../lib/api";
 import { useConnected, useLocalStorage, useServerNow } from "../lib/hooks";
 import { call, socket, syncClock } from "../lib/socket";
-import type { LeaderEntry, LiveState, Question, RevealPayload } from "../lib/types";
+import { TIME_LIMITS, type LeaderEntry, type LiveState, type Question, type RevealPayload } from "../lib/types";
 
 interface HostCreds { quizId: string; hostToken: string; code: string }
 
@@ -15,13 +16,20 @@ export default function Host() {
 
 // ---------------------------------------------------------------- builder
 
-const blank = (): Question => ({ text: "", options: ["", "", "", ""], correctIndex: 0, explanation: "" });
+const blank = (timeLimitSec = 10): Question => ({ text: "", options: ["", "", "", ""], correctIndex: 0, explanation: "", timeLimitSec });
+
+type DraftResponse = { questions: Question[]; source: "ai" | "bank"; models?: string[]; warning?: string; material?: { words: number; sampled: boolean } };
 
 function QuizBuilder({ onCreated }: { onCreated: (c: HostCreds) => void }) {
   const [title, setTitle] = useState("Friday Night Quiz");
+  const [mode, setMode] = useState<"topic" | "material">("topic");
   const [topic, setTopic] = useState("");
+  const [focus, setFocus] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [pasted, setPasted] = useState("");
   const [count, setCount] = useState(5);
   const [difficulty, setDifficulty] = useState<"easy" | "medium" | "hard">("medium");
+  const [defaultTime, setDefaultTime] = useState(10);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [busy, setBusy] = useState<"gen" | "create" | null>(null);
   const [note, setNote] = useState<{ kind: "ai" | "warn" | "error"; text: string } | null>(null);
@@ -30,15 +38,25 @@ function QuizBuilder({ onCreated }: { onCreated: (c: HostCreds) => void }) {
     setBusy("gen");
     setNote(null);
     try {
-      const res = await api<{ questions: Question[]; source: "ai" | "bank"; models?: string[]; warning?: string }>("/api/ai/questions", {
-        topic: topic.trim() || "general knowledge",
-        count,
-        difficulty,
-      });
-      setQuestions(res.questions.map((q) => ({ ...q, explanation: q.explanation ?? "" })));
-      if (res.source === "ai") {
-        setNote({ kind: res.warning ? "warn" : "ai", text: res.warning ?? `Drafted ${res.questions.length} questions with ${res.models?.join(", ") || "AI"}. Review before you go live.` });
-      } else setNote({ kind: "warn", text: res.warning ?? "Loaded questions from the built-in bank." });
+      let res: DraftResponse;
+      if (mode === "topic") {
+        res = await api<DraftResponse>("/api/ai/questions", { topic: topic.trim() || "general knowledge", count, difficulty });
+      } else {
+        const form = new FormData();
+        if (file) form.append("file", file);
+        else form.append("text", pasted);
+        form.append("focus", focus);
+        form.append("count", String(count));
+        form.append("difficulty", difficulty);
+        res = await upload<DraftResponse>("/api/ai/questions/from-material", form);
+      }
+      // New drafts are appended, so a host can mix topic questions with chapter questions.
+      setQuestions((qs) => [...qs, ...res.questions.map((q) => ({ ...q, explanation: q.explanation ?? "", timeLimitSec: defaultTime }))]);
+      const by = res.models?.length ? ` with ${res.models.join(", ")}` : "";
+      const scope = res.material ? ` from ${res.material.words.toLocaleString()} words of material${res.material.sampled ? " (sampled across the whole text)" : ""}` : "";
+      if (res.source === "bank") setNote({ kind: "warn", text: res.warning ?? "Loaded questions from the built-in bank." });
+      else if (res.questions.length === 0) setNote({ kind: "error", text: res.warning ?? "No questions could be drafted." });
+      else setNote({ kind: res.warning ? "warn" : "ai", text: res.warning ?? `Drafted ${res.questions.length} questions${scope}${by}. Review before you go live.` });
     } catch (e) {
       setNote({ kind: "error", text: (e as Error).message });
     } finally {
@@ -61,7 +79,13 @@ function QuizBuilder({ onCreated }: { onCreated: (c: HostCreds) => void }) {
   }
 
   const update = (i: number, q: Partial<Question>) => setQuestions((qs) => qs.map((x, j) => (j === i ? { ...x, ...q } : x)));
+  const setAllTimes = (sec: number) => {
+    setDefaultTime(sec);
+    setQuestions((qs) => qs.map((q) => ({ ...q, timeLimitSec: sec })));
+  };
   const valid = questions.length > 0 && questions.every((q) => q.text.trim().length >= 5 && q.options.every((o) => o.trim()));
+  const canGenerate = busy === null && (mode === "topic" || !!file || pasted.trim().length >= 200);
+  const totalSec = questions.reduce((a, q) => a + (q.timeLimitSec ?? 10), 0);
 
   return (
     <main className="mx-auto max-w-4xl space-y-6 px-5 py-10">
@@ -75,19 +99,67 @@ function QuizBuilder({ onCreated }: { onCreated: (c: HostCreds) => void }) {
           <span className="text-sm text-zinc-400">Quiz title</span>
           <input value={title} onChange={(e) => setTitle(e.target.value)} className="mt-1 w-full rounded-xl border border-line bg-ink px-4 py-2.5 text-lg font-semibold outline-none focus:border-brand" />
         </label>
+
         <div className="rounded-xl border border-brand/30 bg-brand/5 p-4">
-          <div className="mb-3 flex items-center gap-2">
+          <div className="mb-4 flex flex-wrap items-center gap-3">
             <span className="rounded-md bg-brand/20 px-2 py-0.5 text-xs font-bold uppercase tracking-wider text-brand">AI</span>
-            <span className="font-semibold">Draft questions from a topic</span>
+            <div className="flex rounded-lg border border-line bg-ink p-0.5 text-sm">
+              {(["topic", "material"] as const).map((m) => (
+                <button key={m} onClick={() => setMode(m)} className={`rounded-md px-3 py-1.5 font-semibold transition ${mode === m ? "bg-brand text-white" : "text-zinc-400 hover:text-white"}`}>
+                  {m === "topic" ? "From a topic" : "From your material"}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="flex flex-col gap-3 sm:flex-row">
+
+          {mode === "topic" ? (
             <input
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && !busy && generate()}
+              onKeyDown={(e) => e.key === "Enter" && canGenerate && generate()}
               placeholder="e.g. Indian cricket, 90s Bollywood, space exploration"
-              className="flex-1 rounded-xl border border-line bg-ink px-4 py-2.5 outline-none focus:border-brand"
+              className="w-full rounded-xl border border-line bg-ink px-4 py-2.5 outline-none focus:border-brand"
             />
+          ) : (
+            <div className="space-y-3">
+              <label className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed px-4 py-6 text-center transition ${file ? "border-emerald-500/50 bg-emerald-500/5" : "border-line hover:border-brand/60"}`}>
+                <input type="file" accept=".pdf,.docx,.txt,.md" className="hidden" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+                {file ? (
+                  <>
+                    <span className="font-semibold">{file.name}</span>
+                    <span className="text-xs text-zinc-400">{(file.size / 1024).toFixed(0)} KB · click to change</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-semibold">Upload a chapter or notes</span>
+                    <span className="text-xs text-zinc-400">PDF, DOCX, TXT or Markdown · up to 10 MB</span>
+                  </>
+                )}
+              </label>
+              {file && <button onClick={() => setFile(null)} className="text-xs text-zinc-400 hover:text-white">Remove file and paste text instead</button>}
+              {!file && (
+                <textarea
+                  value={pasted}
+                  onChange={(e) => setPasted(e.target.value)}
+                  rows={5}
+                  placeholder="…or paste the text here (at least a few paragraphs)"
+                  className="w-full rounded-xl border border-line bg-ink px-4 py-2.5 text-sm outline-none focus:border-brand"
+                />
+              )}
+              <input
+                value={focus}
+                onChange={(e) => setFocus(e.target.value)}
+                placeholder="Optional focus, e.g. 'only the section on photosynthesis'"
+                className="w-full rounded-xl border border-line bg-ink px-4 py-2.5 text-sm outline-none focus:border-brand"
+              />
+              <p className="text-xs text-zinc-500">
+                Questions use only facts from your material, and each one shows the sentence it came from. Questions whose quote can't be found in the material are dropped automatically.
+                The text is sent to free third-party AI models, which may log it, so don't upload anything confidential.
+              </p>
+            </div>
+          )}
+
+          <div className="mt-3 flex flex-wrap gap-3">
             <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="rounded-xl border border-line bg-ink px-3 py-2.5">
               {[3, 5, 8, 10].map((n) => <option key={n} value={n}>{n} questions</option>)}
             </select>
@@ -96,7 +168,8 @@ function QuizBuilder({ onCreated }: { onCreated: (c: HostCreds) => void }) {
               <option value="medium">Medium</option>
               <option value="hard">Hard</option>
             </select>
-            <Button onClick={generate} disabled={busy !== null}>{busy === "gen" ? "Drafting…" : "Generate"}</Button>
+            <div className="flex-1" />
+            <Button onClick={generate} disabled={!canGenerate}>{busy === "gen" ? "Drafting… (free models can take ~30 s)" : "Generate"}</Button>
           </div>
         </div>
         {note && (
@@ -106,11 +179,26 @@ function QuizBuilder({ onCreated }: { onCreated: (c: HostCreds) => void }) {
         )}
       </Card>
 
+      {questions.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-1 text-sm text-zinc-400">
+          <span>{questions.length} questions · about {Math.ceil((totalSec + questions.length * 8) / 60)} min of play</span>
+          <label className="flex items-center gap-2">
+            Answer time for all questions
+            <TimeSelect value={defaultTime} onChange={setAllTimes} />
+          </label>
+        </div>
+      )}
+
       {questions.map((q, i) => (
         <Card key={i} className="space-y-3 animate-pop">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <span className="text-sm font-semibold text-zinc-400">Question {i + 1}</span>
-            <button onClick={() => setQuestions((qs) => qs.filter((_, j) => j !== i))} className="text-sm text-rose-400 hover:text-rose-300">Remove</button>
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-2 text-sm text-zinc-400">
+                ⏱ <TimeSelect value={q.timeLimitSec ?? 10} onChange={(sec) => update(i, { timeLimitSec: sec })} />
+              </label>
+              <button onClick={() => setQuestions((qs) => qs.filter((_, j) => j !== i))} className="text-sm text-rose-400 hover:text-rose-300">Remove</button>
+            </div>
           </div>
           <input value={q.text} onChange={(e) => update(i, { text: e.target.value })} placeholder="Question" className="w-full rounded-xl border border-line bg-ink px-4 py-2.5 font-semibold outline-none focus:border-brand" />
           <div className="grid gap-2 sm:grid-cols-2">
@@ -123,17 +211,30 @@ function QuizBuilder({ onCreated }: { onCreated: (c: HostCreds) => void }) {
             ))}
           </div>
           <input value={q.explanation ?? ""} onChange={(e) => update(i, { explanation: e.target.value })} placeholder="Explanation shown after the reveal (optional)" className="w-full rounded-xl border border-line bg-ink px-4 py-2 text-sm text-zinc-300 outline-none focus:border-brand" />
+          {q.source && (
+            <blockquote className="border-l-2 border-brand-2/60 pl-3 text-sm text-zinc-400">
+              <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-brand-2">From your material</span>“{q.source}”
+            </blockquote>
+          )}
         </Card>
       ))}
 
       <div className="flex flex-wrap gap-3">
-        <Button variant="ghost" onClick={() => setQuestions((qs) => [...qs, blank()])}>+ Add question</Button>
+        <Button variant="ghost" onClick={() => setQuestions((qs) => [...qs, blank(defaultTime)])}>+ Add question</Button>
         <div className="flex-1" />
         <Button onClick={create} disabled={!valid || busy !== null || !title.trim()}>
           {busy === "create" ? "Creating…" : `Create quiz (${questions.length})`}
         </Button>
       </div>
     </main>
+  );
+}
+
+function TimeSelect({ value, onChange }: { value: number; onChange: (sec: number) => void }) {
+  return (
+    <select value={value} onChange={(e) => onChange(Number(e.target.value))} className="rounded-lg border border-line bg-ink px-2 py-1 text-sm text-zinc-200" title="Answer time">
+      {TIME_LIMITS.map((s) => <option key={s} value={s}>{s} s</option>)}
+    </select>
   );
 }
 
@@ -153,6 +254,7 @@ function HostConsole({ creds, onReset }: { creds: HostCreds; onReset: () => void
   const [online, setOnline] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const joinOrigin = useJoinOrigin();
   const connected = useConnected();
   const now = useServerNow(view?.state.status === "question");
 
@@ -208,7 +310,7 @@ function HostConsole({ creds, onReset }: { creds: HostCreds; onReset: () => void
 
   const { state, quiz } = view;
   const q = state.qIndex >= 0 ? quiz.questions[state.qIndex] : null;
-  const joinUrl = `${location.origin}/play?code=${quiz.code}`;
+  const joinUrl = `${joinOrigin}/play?code=${quiz.code}`;
   const counts = view.reveal?.counts ?? [];
   const maxCount = Math.max(1, ...counts);
 
@@ -223,6 +325,11 @@ function HostConsole({ creds, onReset }: { creds: HostCreds; onReset: () => void
           </p>
         </div>
         <div className="flex items-center gap-6">
+          {state.status !== "lobby" && state.status !== "ended" && (
+            <div className="rounded-lg bg-white p-1.5" title={`Late joiners: ${joinUrl}`}>
+              <QRCodeSVG value={joinUrl} size={64} marginSize={0} />
+            </div>
+          )}
           <Stat label="Players" value={view.players} />
           {online !== null && <Stat label="Online" value={online} />}
           <div className="rounded-2xl border border-brand/40 bg-brand/10 px-5 py-2 text-center">
@@ -237,9 +344,15 @@ function HostConsole({ creds, onReset }: { creds: HostCreds; onReset: () => void
       <div className="grid gap-6 lg:grid-cols-[1fr_340px]">
         <Card className="min-h-[420px] space-y-6">
           {state.status === "lobby" && (
-            <div className="flex h-full flex-col items-center justify-center gap-6 py-16 text-center">
-              <h2 className="text-3xl font-bold">Waiting for players</h2>
-              <p className="text-zinc-400">{quiz.total} questions ready. Players can join with code <b className="font-mono">{quiz.code}</b>.</p>
+            <div className="flex h-full flex-col items-center justify-center gap-6 py-10 text-center">
+              <h2 className="text-3xl font-bold">Scan to join</h2>
+              <a href={joinUrl} target="_blank" rel="noreferrer" className="rounded-2xl bg-white p-4 shadow-2xl shadow-brand/20" title={joinUrl}>
+                <QRCodeSVG value={joinUrl} size={220} marginSize={1} />
+              </a>
+              <p className="text-zinc-400">
+                or go to <span className="text-zinc-200">{joinUrl.replace(/^https?:\/\//, "").replace(/\/play.*/, "")}</span> and enter <b className="font-mono text-zinc-200">{quiz.code}</b>
+              </p>
+              <p className="text-sm text-zinc-500">{quiz.total} questions ready · {view.players} joined</p>
               <Button onClick={() => act("host:next")} disabled={busy} className="px-8 py-3 text-lg">Start quiz</Button>
             </div>
           )}
@@ -247,7 +360,7 @@ function HostConsole({ creds, onReset }: { creds: HostCreds; onReset: () => void
           {(state.status === "question" || state.status === "reveal") && q && (
             <>
               <div className="flex items-center justify-between text-sm text-zinc-400">
-                <span>Question {state.qIndex + 1} / {quiz.total}</span>
+                <span>Question {state.qIndex + 1} / {quiz.total} · {q.timeLimitSec ?? 10} s</span>
                 <span>{view.answered} / {view.players} answered</span>
               </div>
               <h2 className="text-3xl font-bold leading-tight">{q.text}</h2>
@@ -272,6 +385,11 @@ function HostConsole({ creds, onReset }: { creds: HostCreds; onReset: () => void
                 })}
               </div>
               {state.status === "reveal" && view.reveal?.explanation && <p className="text-zinc-400">{view.reveal.explanation}</p>}
+              {q.source && (
+                <blockquote className="border-l-2 border-brand-2/60 pl-3 text-sm text-zinc-400">
+                  <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-brand-2">Source</span>“{q.source}”
+                </blockquote>
+              )}
               {state.status === "reveal" && (
                 <div className="flex justify-end gap-3">
                   <Button variant="danger" onClick={() => act("host:end")} disabled={busy}>End quiz</Button>
@@ -296,6 +414,18 @@ function HostConsole({ creds, onReset }: { creds: HostCreds; onReset: () => void
       </div>
     </main>
   );
+}
+
+/** Phones can't reach "localhost": when the host is on it, use the server's LAN address for the join link and QR code. */
+function useJoinOrigin() {
+  const [origin, setOrigin] = useState(location.origin);
+  useEffect(() => {
+    if (!["localhost", "127.0.0.1"].includes(location.hostname)) return;
+    api<{ joinOrigin: string | null }>("/api/meta")
+      .then((m) => m.joinOrigin && setOrigin(m.joinOrigin))
+      .catch(() => {});
+  }, []);
+  return origin;
 }
 
 function Stat({ label, value }: { label: string; value: number }) {

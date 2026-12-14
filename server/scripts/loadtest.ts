@@ -43,14 +43,20 @@ async function main() {
   await ack(host, "host:attach", { quizId: quiz.quizId, hostToken: quiz.hostToken });
 
   let t = Date.now();
-  const players = await Promise.all(
-    Array.from({ length: N }, async (_, i) => {
-      const p = await post<{ playerId: string; token: string }>(`/api/quizzes/${quiz.code}/join`, { name: `bot${i}` });
-      const s = await connect();
-      await ack(s, "player:resume", { quizId: quiz.quizId, token: p.token });
-      return { ...p, s };
-    }),
-  );
+  // Join in waves of 100: a single machine opening thousands of sockets in the same millisecond
+  // overflows the OS listen backlog (macOS default 128), which real, staggered joins never do.
+  const players: { playerId: string; token: string; s: Socket }[] = [];
+  for (let start = 0; start < N; start += 100) {
+    const wave = await Promise.all(
+      Array.from({ length: Math.min(100, N - start) }, async (_, j) => {
+        const p = await post<{ playerId: string; token: string }>(`/api/quizzes/${quiz.code}/join`, { name: `bot${start + j}` });
+        const s = await connect();
+        await ack(s, "player:resume", { quizId: quiz.quizId, token: p.token });
+        return { ...p, s };
+      }),
+    );
+    players.push(...wave);
+  }
   console.log(`  joined + connected ${N} players in ${Date.now() - t}ms`);
 
   const questionArrived = Promise.all(players.map((p) => new Promise<{ state: { revealAt: number; qIndex: number } }>((r) => p.s.once("question", r))));

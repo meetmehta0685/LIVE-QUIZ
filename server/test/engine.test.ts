@@ -8,11 +8,13 @@ import { RedisStore } from "../src/store/RedisStore.js";
 import type { Store } from "../src/store/Store.js";
 import type { Question } from "../src/types.js";
 
-const timing = { questionMs: 10_000, leadMs: 1_500, graceMs: 300 };
+const timing = { leadMs: 1_500, graceMs: 300 };
 
 const QUESTIONS: Question[] = [
   { text: "2 + 2 = ?", options: ["3", "4", "5", "6"], correctIndex: 1 },
   { text: "Capital of France?", options: ["Paris", "Rome", "Madrid", "Berlin"], correctIndex: 0 },
+  { text: "Long one: 3 x 3 = ?", options: ["6", "9", "12", "33"], correctIndex: 1, timeLimitSec: 30 },
+  { text: "Quick one: 1 + 1 = ?", options: ["1", "2", "3", "11"], correctIndex: 1, timeLimitSec: 5 },
 ];
 
 function recorder() {
@@ -201,6 +203,37 @@ describe.each(stores)("QuizEngine on %s", (_name, makeStore) => {
     const view = await engine.playerView(quizId, p); // any reader triggers the close
     expect(view.state.status).toBe("reveal");
     expect(view.reveal!.correctIndex).toBe(1);
+  });
+
+  async function openQuestion(index: number) {
+    for (let i = 0; i < index; i++) {
+      const s = await engine.advance(quizId, hostToken);
+      t = s.revealAt;
+      await engine.closeQuestion(quizId, i);
+    }
+    const state = await engine.advance(quizId, hostToken);
+    t = state.revealAt;
+    return state;
+  }
+
+  it("uses each question's own time limit for the deadline and the speed bonus", async () => {
+    const p = await engine.join(quizId, "p");
+    const slowButValid = await engine.join(quizId, "slow");
+    const state = await openQuestion(2); // 30 s question
+    expect(state.endsAt - state.revealAt).toBe(30_000);
+    t = state.revealAt + 15_000; // halfway through a 30 s window
+    expect(await engine.submit(quizId, p.id, 2, 1)).toBe("ok");
+    t = state.revealAt + 25_000; // would be late on a 10 s question
+    expect(await engine.submit(quizId, slowButValid.id, 2, 1)).toBe("ok");
+    expect((await engine.playerResult(quizId, p.id, 2)).points).toBe(750);
+  });
+
+  it("enforces a short 5 s limit", async () => {
+    const p = await engine.join(quizId, "p");
+    const state = await openQuestion(3); // 5 s question
+    expect(state.endsAt - state.revealAt).toBe(5_000);
+    t = state.revealAt + 6_000;
+    expect(await engine.submit(quizId, p.id, 3, 1)).toBe("late");
   });
 
   it("ends after the last question with a final leaderboard", async () => {

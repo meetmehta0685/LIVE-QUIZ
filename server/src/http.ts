@@ -1,7 +1,10 @@
+import { networkInterfaces } from "node:os";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
+import multer from "multer";
 import { z } from "zod";
-import { GenerateRequest, QuestionSchema, generateQuestions } from "./ai/generateQuestions.js";
+import { GenerateRequest, MaterialRequest, QuestionSchema, generateQuestions } from "./ai/generateQuestions.js";
+import { MAX_UPLOAD_BYTES, MaterialError, checkUseful, extractMaterial, promptExcerpt } from "./ai/material.js";
 import { QuizError, type QuizEngine } from "./engine/QuizEngine.js";
 
 const CreateQuiz = z.object({
@@ -18,10 +21,32 @@ export function mountHttpRoutes(app: express.Express, engine: QuizEngine, info: 
     res.json({ ok: true, ...info });
   });
 
+  /** Where phones should go to join: this machine's LAN address when the host is on localhost. */
+  app.get("/api/meta", (_req, res) => {
+    const lan = Object.values(networkInterfaces())
+      .flat()
+      .find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+    const webPort = process.env.WEB_PORT ?? "5173";
+    res.json({ joinOrigin: process.env.PUBLIC_URL ?? (lan ? `http://${lan}:${webPort}` : null) });
+  });
+
   /** AI authoring: topic -> validated draft questions for the host to review and edit. */
   app.post("/api/ai/questions", async (req, res) => {
     const body = GenerateRequest.parse(req.body);
-    res.json(await generateQuestions(body));
+    res.json(await generateQuestions({ kind: "topic", req: body }));
+  });
+
+  /**
+   * AI authoring from the host's own material (a chapter as PDF/DOCX/TXT, or pasted text).
+   * Questions must quote the material; any whose quote is not found in it are dropped.
+   */
+  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 } });
+  app.post("/api/ai/questions/from-material", upload.single("file"), async (req, res) => {
+    const opts = MaterialRequest.parse(req.body);
+    const fullText = req.file ? await extractMaterial(req.file) : checkUseful(String(req.body.text ?? ""));
+    const { excerpt, sampled } = promptExcerpt(fullText);
+    const result = await generateQuestions({ kind: "material", req: opts, excerpt, fullText });
+    res.json({ ...result, material: { words: fullText.split(/\s+/).length, sampled } });
   });
 
   app.post("/api/quizzes", async (req, res) => {
@@ -43,6 +68,15 @@ export function mountHttpRoutes(app: express.Express, engine: QuizEngine, info: 
   });
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof MaterialError) {
+      res.status(422).json({ error: "material", message: err.message });
+      return;
+    }
+    if (err instanceof multer.MulterError) {
+      const tooBig = err.code === "LIMIT_FILE_SIZE";
+      res.status(tooBig ? 413 : 400).json({ error: "upload", message: tooBig ? "File is too large (max 10 MB)." : err.message });
+      return;
+    }
     if (err instanceof z.ZodError) {
       res.status(400).json({ error: "invalid", message: err.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") });
       return;

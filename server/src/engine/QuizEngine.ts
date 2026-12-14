@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Timing } from "../config.js";
 import type { Repository } from "../persistence/Repository.js";
 import type { Store } from "../store/Store.js";
-import type { LeaderEntry, LiveState, Player, PublicQuestion, Question, QuizMeta, RevealPayload, SubmitResult } from "../types.js";
+import { DEFAULT_TIME_LIMIT_SEC, type LeaderEntry, type LiveState, type Player, type PublicQuestion, type Question, type QuizMeta, type RevealPayload, type SubmitResult } from "../types.js";
 import { scoreAnswer } from "./scoring.js";
 
 export class QuizError extends Error {
@@ -113,7 +113,8 @@ export class QuizEngine {
 
     const now = this.now();
     const revealAt = now + this.timing.leadMs;
-    const to: LiveState = { status: "question", qIndex: next, revealAt, endsAt: revealAt + this.timing.questionMs };
+    const windowMs = (meta.questions[next].timeLimitSec ?? DEFAULT_TIME_LIMIT_SEC) * 1000;
+    const to: LiveState = { status: "question", qIndex: next, revealAt, endsAt: revealAt + windowMs };
     // CAS: two concurrent "next" clicks (or two server instances) advance exactly once.
     if (!(await this.store.transition(quizId, state, to))) throw new QuizError("conflict", "State changed, try again");
 
@@ -172,7 +173,8 @@ export class QuizEngine {
     }
     const state = await this.store.getState(quizId);
     const correct = choice === q.correctIndex;
-    const points = scoreAnswer(correct, receivedAt, state.revealAt, this.timing.questionMs);
+    // The answer window is per question, so the speed bonus is scaled to it.
+    const points = scoreAnswer(correct, receivedAt, state.revealAt, state.endsAt - state.revealAt);
     // The store re-checks status/qIndex/deadline/duplicate atomically with the write.
     const result = await this.store.recordAnswer(quizId, qIndex, playerId, { choice, receivedAt, points, correct }, this.timing.graceMs);
     if (result === "ok") this.bus.answerReceived(quizId);
@@ -260,6 +262,7 @@ export class QuizEngine {
       qIndex,
       correctIndex: q.correctIndex,
       explanation: q.explanation,
+      source: q.source,
       counts,
       answered: counts.reduce((a, b) => a + b, 0),
       leaderboard,
