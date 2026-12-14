@@ -1,5 +1,5 @@
 import type { AnswerRecord, LeaderEntry, LiveState, Player, QuizMeta, Status, SubmitResult } from "../types.js";
-import { INITIAL_STATE, type Store } from "./Store.js";
+import { INITIAL_STATE, sharedRanks, type Store } from "./Store.js";
 
 interface QuizData {
   meta: QuizMeta;
@@ -98,13 +98,16 @@ export class MemoryStore implements Store {
   }
   async scoreAndRank(quizId: string, playerId: string) {
     const d = this.q(quizId);
-    const idx = this.sorted(d).findIndex(([id]) => id === playerId);
-    return { score: d.scores.get(playerId) ?? 0, rank: idx + 1 };
+    const score = d.scores.get(playerId);
+    if (score === undefined) return { score: 0, rank: 0 };
+    let higher = 0;
+    for (const s of d.scores.values()) if (s > score) higher++;
+    return { score, rank: higher + 1 };
   }
   async leaderboard(quizId: string, limit: number): Promise<LeaderEntry[]> {
     const d = this.q(quizId);
-    return this.sorted(d)
-      .slice(0, limit)
-      .map(([playerId, score], i) => ({ playerId, score, rank: i + 1, name: d.players.get(playerId)?.name ?? "?" }));
+    const top = this.sorted(d).slice(0, limit);
+    const ranks = sharedRanks(top.map(([, score]) => score));
+    return top.map(([playerId, score], i) => ({ playerId, score, rank: ranks[i], name: d.players.get(playerId)?.name ?? "?" }));
   }
 }

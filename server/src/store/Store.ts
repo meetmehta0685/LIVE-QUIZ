@@ -37,3 +37,13 @@ export interface Store {
 }
 
 export const INITIAL_STATE: LiveState = { status: "lobby", qIndex: -1, revealAt: 0, endsAt: 0 };
+
+/**
+ * Competition ranking ("1224"): equal scores share a rank, and the next rank skips ahead.
+ * `scores` must be sorted highest first and start at the top of the leaderboard.
+ */
+export function sharedRanks(scores: number[]): number[] {
+  const ranks: number[] = [];
+  scores.forEach((score, i) => ranks.push(i > 0 && score === scores[i - 1] ? ranks[i - 1] : i + 1));
+  return ranks;
+}

@@ -228,6 +228,29 @@ describe.each(stores)("QuizEngine on %s", (_name, makeStore) => {
     expect(await engine.submit(quizId, late.id, 2, 1)).toBe("late");
   });
 
+  it("gives tied scores the same rank and skips the next one", async () => {
+    const a = await engine.join(quizId, "a");
+    const b = await engine.join(quizId, "b");
+    const c = await engine.join(quizId, "c");
+    const d = await engine.join(quizId, "d");
+    const state = await openFirstQuestion();
+    t = state.revealAt + 1_000;
+    await engine.submit(quizId, a.id, 0, 1);
+    await engine.submit(quizId, b.id, 0, 1); // same instant as a: same points
+    t = state.revealAt + 4_000;
+    await engine.submit(quizId, c.id, 0, 1);
+    await engine.submit(quizId, d.id, 0, 0); // wrong
+    await engine.closeQuestion(quizId, 0);
+
+    const board = (await engine.hostView(quizId, hostToken)).leaderboard;
+    expect(board.map((e) => e.rank)).toEqual([1, 1, 3, 4]);
+    expect(board[0].score).toBe(board[1].score);
+    expect((await engine.playerResult(quizId, a.id, 0)).rank).toBe(1);
+    expect((await engine.playerResult(quizId, b.id, 0)).rank).toBe(1);
+    expect((await engine.playerResult(quizId, c.id, 0)).rank).toBe(3);
+    expect((await engine.playerResult(quizId, d.id, 0)).rank).toBe(4);
+  });
+
   it("ends after the last question with a final leaderboard", async () => {
     const p = await engine.join(quizId, "p");
     for (let i = 0; i < QUESTIONS.length; i++) {

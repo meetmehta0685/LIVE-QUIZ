@@ -1,6 +1,6 @@
 import { Redis } from "ioredis";
 import type { AnswerRecord, LeaderEntry, LiveState, Player, QuizMeta, Status, SubmitResult } from "../types.js";
-import { INITIAL_STATE, type Store } from "./Store.js";
+import { INITIAL_STATE, sharedRanks, type Store } from "./Store.js";
 
 const TTL_SECONDS = 60 * 60 * 24; // live data only needs to outlive the show; Postgres keeps the record.
 
@@ -131,11 +131,11 @@ export class RedisStore implements Store {
     return Array.from({ length: optionCount }, (_, i) => Number(h[i] ?? 0));
   }
   async scoreAndRank(quizId: string, playerId: string) {
-    const [score, rank] = await Promise.all([
-      this.r.zscore(k.scores(quizId), playerId),
-      this.r.zrevrank(k.scores(quizId), playerId),
-    ]);
-    return { score: Number(score ?? 0), rank: rank === null ? 0 : rank + 1 };
+    const raw = await this.r.zscore(k.scores(quizId), playerId);
+    if (raw === null) return { score: 0, rank: 0 };
+    // Rank = 1 + players with a strictly higher score, so tied players share a rank.
+    const higher = await this.r.zcount(k.scores(quizId), `(${raw}`, "+inf");
+    return { score: Number(raw), rank: higher + 1 };
   }
   async leaderboard(quizId: string, limit: number): Promise<LeaderEntry[]> {
     const flat = await this.r.zrevrange(k.scores(quizId), 0, limit - 1, "WITHSCORES");
@@ -147,10 +147,11 @@ export class RedisStore implements Store {
     }
     if (ids.length === 0) return [];
     const raws = await this.r.hmget(k.players(quizId), ...ids);
+    const ranks = sharedRanks(scores);
     return ids.map((playerId, i) => ({
       playerId,
       score: scores[i],
-      rank: i + 1,
+      rank: ranks[i],
       name: raws[i] ? (JSON.parse(raws[i]!) as Player).name : "?",
     }));
   }

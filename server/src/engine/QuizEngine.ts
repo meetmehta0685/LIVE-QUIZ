@@ -173,7 +173,7 @@ export class QuizEngine {
     }
     const state = await this.store.getState(quizId);
     const correct = choice === q.correctIndex;
-    // The answer window is per question, so the speed bonus is scaled to it.
+    // The speed bonus decays over the answer window (endsAt - revealAt).
     const points = scoreAnswer(correct, receivedAt, state.revealAt, state.endsAt - state.revealAt);
     // The store re-checks status/qIndex/deadline/duplicate atomically with the write.
     const result = await this.store.recordAnswer(quizId, qIndex, playerId, { choice, receivedAt, points, correct }, this.timing.graceMs);
