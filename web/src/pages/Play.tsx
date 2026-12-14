@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { navigate } from "../App";
-import { Button, Card, ConnectionBanner, LETTERS, Leaderboard, OPTION_STYLES, TimerBar } from "../components/ui";
+import { BackLink, Button, Card, Check, ConnectionBanner, Cross, FIELD, LETTERS, Leaderboard, OPTION_STYLES, TimerBar } from "../components/ui";
 import { api } from "../lib/api";
 import { useConnected, useLocalStorage, useServerNow } from "../lib/hooks";
 import { call, serverNow, socket, syncClock } from "../lib/socket";
@@ -48,16 +48,14 @@ function JoinForm({ initialCode, onJoined }: { initialCode: string; onJoined: (s
 
   return (
     <main className="mx-auto flex min-h-full max-w-md flex-col justify-center gap-6 px-5 py-10">
-      <button onClick={() => navigate("/")} className="self-start text-sm text-zinc-400 hover:text-white">← Home</button>
-      <h1 className="text-4xl font-black">Join the quiz</h1>
-      <Card>
-        <form onSubmit={join} className="flex flex-col gap-3">
-          <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} maxLength={6} placeholder="GAME CODE" className="rounded-xl border border-line bg-ink px-4 py-3 text-center font-mono text-2xl tracking-[0.4em] outline-none focus:border-brand" />
-          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={24} placeholder="Your name" autoFocus={!!code} className="rounded-xl border border-line bg-ink px-4 py-3 text-lg outline-none focus:border-brand" />
-          {error && <p className="text-sm text-rose-400">{error}</p>}
-          <Button type="submit" disabled={busy || code.length < 6 || !name.trim()} className="py-3 text-lg">{busy ? "Joining…" : "Let's play"}</Button>
-        </form>
-      </Card>
+      <BackLink onClick={() => navigate("/")} />
+      <h1 className="font-display text-6xl font-extrabold uppercase leading-[0.9]">Join the quiz</h1>
+      <form onSubmit={join} className="flex flex-col gap-3">
+        <input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} maxLength={6} placeholder="GAME CODE" aria-label="Game code" autoComplete="off" className={`${FIELD} py-3 text-center font-display text-4xl font-extrabold tracking-[0.3em]`} />
+        <input value={name} onChange={(e) => setName(e.target.value)} maxLength={24} placeholder="Your name" aria-label="Your name" autoFocus={!!code} className={`${FIELD} py-3 text-lg`} />
+        {error && <p role="alert" className="text-sm text-bad">{error}</p>}
+        <Button type="submit" disabled={busy || code.length < 6 || !name.trim()} className="py-3 text-lg">{busy ? "Joining…" : "Let’s play"}</Button>
+      </form>
     </main>
   );
 }
@@ -148,11 +146,11 @@ function Game({ session, onLeave }: { session: Session; onLeave: () => void }) {
   if (fatal) {
     return (
       <main className="grid min-h-full place-items-center p-6 text-center">
-        <div className="space-y-4"><p className="text-zinc-300">{fatal}</p><Button onClick={onLeave}>Join again</Button></div>
+        <div className="space-y-4"><p className="text-muted">{fatal}</p><Button onClick={onLeave}>Join again</Button></div>
       </main>
     );
   }
-  if (!view) return <main className="grid min-h-full place-items-center text-zinc-400">Connecting…</main>;
+  if (!view) return <main className="grid min-h-full place-items-center text-muted">Connecting…</main>;
 
   const { state, question, myAnswer, reveal, me, quiz } = view;
   const chosen = myAnswer?.choice ?? pending;
@@ -163,62 +161,68 @@ function Game({ session, onLeave }: { session: Session; onLeave: () => void }) {
       <ConnectionBanner connected={connected} message="Connection lost. Reconnecting… your score is safe." />
       <header className="flex items-center justify-between">
         <div>
-          <p className="text-xs uppercase tracking-widest text-zinc-500">{quiz.title}</p>
+          <p className="text-sm text-muted">{quiz.title}</p>
           <p className="font-semibold">{me.name}</p>
         </div>
         <div className="text-right">
-          <p className="font-mono text-2xl font-black tabular-nums">{me.score.toLocaleString()}</p>
-          <p className="text-xs text-zinc-500">{me.rank ? `Rank #${me.rank}` : "Unranked"}</p>
+          <p className="font-display text-4xl font-extrabold leading-none tabular-nums">{me.score.toLocaleString()}</p>
+          <p className="mt-1 text-sm text-muted">{me.rank ? `Rank #${me.rank}` : "Unranked"}</p>
         </div>
       </header>
 
       {state.status === "lobby" && (
         <Card className="flex flex-1 flex-col items-center justify-center gap-3 py-16 text-center">
-          <div className="h-3 w-3 animate-ping rounded-full bg-brand-2" />
-          <h2 className="text-2xl font-bold">You're in!</h2>
-          <p className="text-zinc-400">Waiting for the host to start. Keep this screen open.</p>
+          <h2 className="font-display text-5xl font-extrabold uppercase">You’re in!</h2>
+          <p className="flex items-center gap-2 text-muted">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-ok" aria-hidden="true" />
+            Waiting for the host to start. Keep this screen open.
+          </p>
         </Card>
       )}
 
       {(state.status === "question" || state.status === "reveal") && question && (
         <section className="flex flex-1 flex-col gap-4">
-          <p className="text-sm text-zinc-400">Question {question.index + 1} of {question.total}</p>
+          <p className="text-sm text-muted">Question {question.index + 1} of {question.total}</p>
           {state.status === "question" && now < state.revealAt ? (
             <Card className="flex flex-1 flex-col items-center justify-center gap-2 py-20 text-center">
-              <p className="text-zinc-400">Get ready…</p>
-              <p className="text-7xl font-black tabular-nums">{Math.max(1, Math.ceil((state.revealAt - now) / 1000))}</p>
+              <p className="text-muted">Get ready…</p>
+              <p className="font-display text-9xl font-extrabold leading-none tabular-nums">{Math.max(1, Math.ceil((state.revealAt - now) / 1000))}</p>
             </Card>
           ) : (
             <>
-              <h2 className="animate-pop text-2xl font-bold leading-snug sm:text-3xl">{question.text}</h2>
+              <h2 className="animate-rise text-2xl font-semibold leading-snug sm:text-3xl">{question.text}</h2>
               {state.status === "question" && <TimerBar now={now} revealAt={state.revealAt} endsAt={state.endsAt} />}
               <div className="grid gap-3">
                 {question.options.map((o, i) => {
                   const isChosen = chosen === i;
                   const isCorrect = reveal?.correctIndex === i;
-                  let cls = OPTION_STYLES[i];
-                  if (reveal) cls = isCorrect ? "bg-emerald-500 ring-4 ring-emerald-300/40" : isChosen ? "bg-rose-600/80" : "bg-white/5 opacity-50";
-                  else if (chosen !== null) cls = isChosen ? `${OPTION_STYLES[i]} ring-4 ring-white/70` : "bg-white/5 opacity-40";
+                  const live = `${OPTION_STYLES[i]} text-white`;
+                  const picked = `${live} ring-2 ring-chalk ring-offset-2 ring-offset-ink`;
+                  let cls = live;
+                  if (reveal) cls = isCorrect ? picked : isChosen ? "bg-raised text-muted ring-1 ring-bad/60" : "bg-raised text-faint";
+                  else if (chosen !== null) cls = isChosen ? picked : "bg-raised text-faint";
                   return (
                     <button
                       key={i}
                       onClick={() => answer(i)}
                       disabled={!open || chosen !== null}
-                      className={`animate-pop flex min-h-16 items-center gap-4 rounded-2xl px-5 py-4 text-left text-lg font-semibold text-white transition active:scale-[0.98] disabled:cursor-default ${cls}`}
-                      style={{ animationDelay: `${i * 40}ms` }}
+                      className={`animate-rise flex min-h-16 items-center gap-4 rounded-2xl px-5 py-4 text-left text-lg font-semibold transition-[filter,transform] duration-150 active:enabled:scale-[0.98] disabled:cursor-default ${cls}`}
+                      style={{ animationDelay: `${60 + i * 50}ms` }}
                     >
-                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-black/25 font-black">{LETTERS[i]}</span>
+                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-black/25 font-display text-xl font-extrabold">{LETTERS[i]}</span>
                       <span className="flex-1">{o}</span>
-                      {reveal && <span className="font-mono text-sm opacity-80">{reveal.counts[i] ?? 0}</span>}
+                      {reveal && isCorrect && <Check className="text-2xl" />}
+                      {reveal && isChosen && !isCorrect && <Cross className="text-xl text-bad" />}
+                      {reveal && <span className="w-6 text-right font-display text-xl font-bold tabular-nums opacity-80" title="Players who chose this">{reveal.counts[i] ?? 0}</span>}
                     </button>
                   );
                 })}
               </div>
               {state.status === "question" && chosen !== null && !feedback && (
-                <p className="text-center text-zinc-400">{myAnswer ? "Answer locked in. Waiting for the buzzer…" : "Sending…"}</p>
+                <p className="text-center text-muted">{myAnswer ? "Answer locked in. Waiting for the buzzer…" : "Sending…"}</p>
               )}
-              {state.status === "question" && chosen === null && now >= state.endsAt && <p className="text-center text-zinc-400">Time's up!</p>}
-              {feedback && <p className={`text-center ${feedback.kind === "error" ? "text-rose-400" : "text-amber-300"}`}>{feedback.text}</p>}
+              {state.status === "question" && chosen === null && now >= state.endsAt && <p className="text-center text-muted">Time’s up!</p>}
+              {feedback && <p className={`text-center ${feedback.kind === "error" ? "text-bad" : "text-warn"}`}>{feedback.text}</p>}
               {reveal && <RevealResult reveal={reveal} myAnswer={myAnswer} />}
             </>
           )}
@@ -227,9 +231,9 @@ function Game({ session, onLeave }: { session: Session; onLeave: () => void }) {
 
       {state.status === "ended" && (
         <Card className="py-10 text-center">
-          <p className="text-sm uppercase tracking-widest text-zinc-400">Final result</p>
-          <p className="mt-2 text-5xl font-black">#{me.rank || "–"}</p>
-          <p className="mt-1 text-zinc-300">{me.score.toLocaleString()} points</p>
+          <p className="text-muted">Final result</p>
+          <p className="mt-2 font-display text-8xl font-extrabold leading-none tabular-nums">#{me.rank || "–"}</p>
+          <p className="mt-2 text-lg">{me.score.toLocaleString()} points</p>
         </Card>
       )}
 
@@ -237,7 +241,7 @@ function Game({ session, onLeave }: { session: Session; onLeave: () => void }) {
         <Leaderboard entries={view.leaderboard} highlight={me.playerId} title={state.status === "ended" ? "Final standings" : "Top 10"} />
       )}
 
-      <button onClick={onLeave} className="mt-auto self-center text-xs text-zinc-600 hover:text-zinc-400">Leave game</button>
+      <button onClick={onLeave} className="mt-auto self-center rounded-md px-2 py-1 text-sm text-faint transition-colors hover:text-chalk">Leave game</button>
     </main>
   );
 }
@@ -245,11 +249,11 @@ function Game({ session, onLeave }: { session: Session; onLeave: () => void }) {
 function RevealResult({ reveal, myAnswer }: { reveal: RevealPayload; myAnswer: PlayerView["myAnswer"] }) {
   const correct = myAnswer?.choice === reveal.correctIndex;
   return (
-    <Card className={`animate-pop text-center ${!myAnswer ? "" : correct ? "border-emerald-500/50" : "border-rose-500/50"}`}>
-      <p className="text-2xl font-black">{!myAnswer ? "No answer" : correct ? "Correct!" : "Not quite"}</p>
-      {myAnswer?.points != null && myAnswer.points > 0 && <p className="mt-1 text-lg text-emerald-300">+{myAnswer.points} points</p>}
-      {reveal.explanation && <p className="mt-2 text-sm text-zinc-400">{reveal.explanation}</p>}
-      {reveal.source && <p className="mt-2 text-xs italic text-zinc-500">From the material: “{reveal.source}”</p>}
+    <Card className={`animate-rise text-center ${!myAnswer ? "" : correct ? "border-ok/60" : "border-bad/60"}`}>
+      <p className={`font-display text-4xl font-extrabold uppercase ${!myAnswer ? "" : correct ? "text-ok" : "text-bad"}`}>{!myAnswer ? "No answer" : correct ? "Correct!" : "Not quite"}</p>
+      {myAnswer?.points != null && myAnswer.points > 0 && <p className="mt-1 font-display text-2xl font-bold tabular-nums text-ok">+{myAnswer.points} points</p>}
+      {reveal.explanation && <p className="mx-auto mt-3 max-w-prose text-muted">{reveal.explanation}</p>}
+      {reveal.source && <p className="mx-auto mt-3 max-w-prose text-sm italic text-faint">From the material: “{reveal.source}”</p>}
     </Card>
   );
 }
