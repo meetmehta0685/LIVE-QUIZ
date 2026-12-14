@@ -49,6 +49,14 @@ async function main() {
 
   const info = { store: redis ? "redis" : "memory", db: config.databaseUrl ? "postgres" : "none" };
   mountHttpRoutes(app, engine, info);
+  httpServer.on("error", (err: NodeJS.ErrnoException) => {
+    if (err.code === "EADDRINUSE") {
+      console.error(`Port ${config.port} is already in use: another copy of the server is probably running.`);
+      console.error(`Stop it (or run: lsof -ti tcp:${config.port} | xargs kill), or set PORT in server/.env.`);
+      process.exit(1);
+    }
+    throw err;
+  });
   httpServer.listen(config.port, () => {
     console.log(`quiz server on http://localhost:${config.port} (store=${info.store}, db=${info.db})`);
   });
