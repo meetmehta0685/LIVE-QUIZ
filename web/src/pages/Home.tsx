@@ -36,7 +36,7 @@ export default function Home() {
         <Card className="flex flex-col gap-4">
           <h2 className="text-xl font-bold">Host a quiz</h2>
           <p className="flex-1 text-zinc-400">
-            Type a topic and Claude drafts the questions. You review and edit them, then run the show live.
+            Type a topic and AI drafts the questions. You review and edit them, then run the show live.
           </p>
           <Button variant="ghost" onClick={() => navigate("/host")}>Open host studio →</Button>
         </Card>

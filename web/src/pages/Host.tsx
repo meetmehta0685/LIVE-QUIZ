@@ -30,14 +30,14 @@ function QuizBuilder({ onCreated }: { onCreated: (c: HostCreds) => void }) {
     setBusy("gen");
     setNote(null);
     try {
-      const res = await api<{ questions: Question[]; source: "ai" | "bank"; warning?: string }>("/api/ai/questions", {
+      const res = await api<{ questions: Question[]; source: "ai" | "bank"; models?: string[]; warning?: string }>("/api/ai/questions", {
         topic: topic.trim() || "general knowledge",
         count,
         difficulty,
       });
       setQuestions(res.questions.map((q) => ({ ...q, explanation: q.explanation ?? "" })));
       if (res.source === "ai") {
-        setNote({ kind: res.warning ? "warn" : "ai", text: res.warning ?? `Drafted ${res.questions.length} questions with Claude. Review before you go live.` });
+        setNote({ kind: res.warning ? "warn" : "ai", text: res.warning ?? `Drafted ${res.questions.length} questions with ${res.models?.join(", ") || "AI"}. Review before you go live.` });
       } else setNote({ kind: "warn", text: res.warning ?? "Loaded questions from the built-in bank." });
     } catch (e) {
       setNote({ kind: "error", text: (e as Error).message });

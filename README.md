@@ -1,8 +1,8 @@
 # Nine O'Clock Quiz: a live quiz game
 
-A live quiz show. The host types a topic, **Claude drafts the questions**, and the host reviews and edits them, then runs the show. Players join from their phones, everyone sees each question at the same moment, and they get 10 seconds to answer. Fast correct answers score more, and a live leaderboard updates after every question. A player whose connection drops picks up exactly where they left off.
+A live quiz show. The host types a topic, **AI drafts the questions using every free model on OpenRouter**, and the host reviews and edits them, then runs the show. Players join from their phones, everyone sees each question at the same moment, and they get 10 seconds to answer. Fast correct answers score more, and a live leaderboard updates after every question. A player whose connection drops picks up exactly where they left off.
 
-**Stack:** TypeScript end to end. React 19 + Vite + Tailwind on the client. Node + Express + Socket.IO on the server. **Redis** holds the live game state (atomic Lua scripts), **Postgres** holds the durable record (written behind the live path), and the **Claude API** does question authoring with structured outputs.
+**Stack:** TypeScript end to end. React 19 + Vite + Tailwind on the client. Node + Express + Socket.IO on the server. **Redis** holds the live game state (atomic Lua scripts), **Postgres** holds the durable record (written behind the live path), and **OpenRouter's free models** do question authoring (optionally the Claude API as well).
 
 ---
 
@@ -12,7 +12,7 @@ Requires Node 20+ and Docker.
 
 ```bash
 docker compose up -d                 # Redis + Postgres
-cp .env.example server/.env          # optional: add ANTHROPIC_API_KEY for AI generation
+cp .env.example server/.env          # add OPENROUTER_API_KEY (free) for AI generation
 npm install
 npm run dev                          # server :4000, web :5173
 ```
@@ -20,7 +20,8 @@ npm run dev                          # server :4000, web :5173
 Open **http://localhost:5173**. Use one tab as the host (**Host a quiz**). Open the join link in a few other tabs or on phones on the same Wi-Fi; Vite prints a Network URL.
 
 * **No Docker?** Leave `REDIS_URL` and `DATABASE_URL` empty in `server/.env`. The server then runs on an in-memory store with the same behaviour, in one process.
-* **No API key?** Generation falls back to a built-in question bank and the UI says so. Everything else works. (`ant auth login` also works instead of a key.)
+* **No API key?** Generation falls back to a built-in question bank and the UI says so. Everything else works.
+* `npm run probe-models -w server` checks each free OpenRouter model once and reports which ones can produce valid quiz questions.
 
 ```bash
 npm test                             # 28 tests: the engine rules against BOTH the memory store and real Redis
@@ -46,14 +47,16 @@ npm run loadtest -- 1000             # 1,000 real WebSocket players against the 
 
 ## Where the AI fits
 
-**Claude writes the content. Deterministic code runs the game.** This split is deliberate:
+**AI writes the content. Deterministic code runs the game.** This split is deliberate:
 
-1. **Authoring, not adjudication.** `POST /api/ai/questions` turns a topic into a draft with `claude-opus-5-5`, using **structured outputs** (`messages.parse` + a Zod schema), so the response always parses. Correct answers are fixed by the host before a question goes live, and scoring is plain server code. A model never decides who wins.
-2. **Validate, don't trust.** The output is checked against stricter rules than the model's schema: exactly 4 distinct options, a correct index within range, and length limits. Invalid questions are dropped and reported back to the host.
-3. **Remove model bias.** LLMs tend to put the right answer in early positions, so options are shuffled server-side to make position carry no signal.
-4. **The host stays in control.** Drafts land in an editor: rewrite, re-mark the correct answer, delete, add. Nothing goes live unreviewed.
-5. **Never on the live path.** Generation happens before the show. LLM latency or an outage can never touch the 10-second window.
-6. **Fail soft.** Missing credentials, rate limits, refusals and parse failures all fall back to a built-in question bank with a visible warning. The topic is passed as delimited data in the prompt, not as instructions.
+1. **Authoring, not adjudication.** `POST /api/ai/questions` turns a topic into a draft. Correct answers are fixed by the host before a question goes live, and scoring is plain server code. A model never decides who wins.
+2. **Every free model, chained.** The server discovers OpenRouter's free text models live (`/api/v1/models`, cached for 10 min; the free list changes often, so it is never hard-coded). It orders them by how tightly their output can be controlled: JSON-schema structured output first, then JSON mode, then plain prompting, with the `openrouter/free` router last. It tries them one after another until the quiz is full. A model that is rate-limited, down, slow or returns bad output just hands over to the next one; partial results are kept and topped up, and failing models are moved to the back of the queue for a short cooldown. Claude (`ANTHROPIC_API_KEY`) is an optional extra step; the built-in question bank is used only if *no* model could produce valid questions. The UI names the model(s) that wrote the draft.
+   * Probe on 2026-12-14: 9 of 12 free models produced valid quizzes. The two Gemma models were rate-limited upstream (429), and `scaledown/toolcall` only accepts tool calls.
+3. **Validate, don't trust.** The output is checked against stricter rules than the model's schema: exactly 4 distinct options, a correct index within range, and length limits. Invalid questions are dropped and reported back to the host.
+4. **Remove model bias.** LLMs tend to put the right answer in early positions, so options are shuffled server-side to make position carry no signal.
+5. **The host stays in control.** Drafts land in an editor: rewrite, re-mark the correct answer, delete, add. Nothing goes live unreviewed.
+6. **Never on the live path.** Generation happens before the show. LLM latency or an outage can never touch the 10-second window.
+7. **Fail soft.** Only when every model has failed does generation fall back to the built-in question bank, with a visible warning. The topic is passed as delimited data in the prompt, not as instructions.
 
 ---
 
@@ -66,7 +69,7 @@ npm run loadtest -- 1000             # 1,000 real WebSocket players against the 
  ┌──────────────────────────────────────────────────────────────────────┐
  │ Socket gateway (stateless; identity = token, re-sent on reconnect)   │
  │ QuizEngine: rules, CAS transitions, close timers, lazy recovery      │ ◄── REST: create quiz, join,
- │ HTTP API (Express)                                                   │     AI draft (Claude)
+ │ HTTP API (Express)                                                   │     AI draft (OpenRouter)
  └───────────────┬──────────────────────────────────────┬───────────────┘
                  │ Lua: submit / transition (atomic)    │ write-behind after each question
                  ▼                                      ▼
@@ -78,7 +81,7 @@ npm run loadtest -- 1000             # 1,000 real WebSocket players against the 
 * `server/src/store/RedisStore.ts` holds the production store: the two Lua scripts (`SUBMIT_LUA`, `TRANSITION_LUA`) are the heart of the fairness rules.
 * `server/src/store/MemoryStore.ts` is a reference implementation with the same contract. **The same test suite runs against both stores**, which shows the Lua behaves exactly like the reference.
 * `server/src/socket.ts` is the real-time gateway. With Redis present, the Socket.IO Redis adapter fans broadcasts out across instances.
-* `server/src/ai/generateQuestions.ts` holds the Claude integration.
+* `server/src/ai/` holds the AI layer: `quizSpec.ts` (prompt, schema, validation), `providers/openrouter.ts` (free-model discovery and chain), `providers/anthropic.ts` (optional Claude), and `generateQuestions.ts` (provider order).
 * `web/src/pages/Play.tsx` is the player app (clock-synced reveal, idempotent retries, reconnect banner); `Host.tsx` is the AI-assisted builder and live console.
 
 ### Event protocol
@@ -140,10 +143,11 @@ server/
   src/engine/             QuizEngine (rules), scoring
   src/store/              Store interface, RedisStore (Lua), MemoryStore
   src/persistence/        Postgres write-behind repository
-  src/ai/                 Claude question generation + fallback bank
+  src/ai/                 OpenRouter free-model chain, optional Claude, fallback bank
   src/socket.ts           real-time gateway     src/http.ts  REST API
   test/engine.test.ts     rules suite, run against both stores
   scripts/loadtest.ts     N-player WebSocket load + reconnect test
+  scripts/probe-models.ts check every free OpenRouter model
 web/
   src/pages/              Home, Host (AI builder + live console), Play
   src/lib/socket.ts       socket client, clock sync
