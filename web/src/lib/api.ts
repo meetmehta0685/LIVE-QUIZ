@@ -1,6 +1,6 @@
 /**
  * Where the quiz server lives. Empty in development (Vite proxies /api and /socket.io);
- * in production set VITE_SERVER_URL, e.g. https://live-quiz-server.onrender.com.
+ * in production set VITE_SERVER_URL, e.g. https://live-quiz-server-vxg6.onrender.com.
  */
 export const SERVER_URL = (import.meta.env.VITE_SERVER_URL ?? "").replace(/\/+$/, "");
 
